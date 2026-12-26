@@ -314,12 +314,13 @@ const IC={"♠": "<path d=\"M12 2C9 6.5 3 9.5 3 14c0 2.8 2.1 4.8 4.6 4.8 1.4 0 2
 const SY={jour:'★',poker:'♠',corps:'♥',style:'♦',esprit:'♣'};
 /* Chrono commun : k = rubrique, end = heure de fin, left = temps restant en pause */
 const TK={sport:['corps','seance',20,'Séance','Vingt minutes, c’est fini.'],poker:['poker','revision',15,'Révision','Quinze minutes de révision, c’est fini.'],lecture:['esprit','livres',15,'Lecture','Quinze minutes, vous pouvez arrêter de lire.']};
-let TM=null,tmO=false,pkO=false,AC=null,WL=null;try{const x=JSON.parse(localStorage.getItem('ca-t'));if(x&&TK[x.k]&&(x.end>0||x.left>0))TM=x}catch{}
+let TM=null,tmO=false,pkO=false,WL=null;try{const x=JSON.parse(localStorage.getItem('ca-t'));if(x&&TK[x.k]&&(x.end>0||x.left>0))TM=x}catch{}
 const tmSet=x=>{TM=x;tmO=false;try{x?localStorage.setItem('ca-t',JSON.stringify(x)):localStorage.removeItem('ca-t')}catch{}awake()};
-/* L’écran reste allumé pendant un chrono, sinon le téléphone se verrouille et ne sonne pas */
+/* L’écran reste allumé pendant un chrono, sinon le téléphone se verrouille tout seul */
 const awake=async()=>{try{if(TM?.end&&document.visibilityState==='visible'){if(!WL||WL.released)WL=await navigator.wakeLock?.request('screen')}else if(WL){await WL.release();WL=null}}catch{WL=null}};
 document.addEventListener('visibilitychange',()=>{if(TM)awake()});
-const audio=()=>{try{AC??=new (window.AudioContext||window.webkitAudioContext)();AC.resume()}catch{}},beep=n=>{try{for(let i=0;i<n;i++){const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime+i*.45;o.frequency.value=880;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.35,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.35);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+.4)}}catch{}navigator.vibrate?.([200,100,200])};
+/* Jamais de son (demande de l’utilisateur). Vibration : vibrate() ailleurs, interrupteur caché sur les iPhone qui l’acceptent encore (avant iOS 26.5) */
+const buzz=()=>{if(navigator.vibrate)return navigator.vibrate([200,100,200]);try{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.setAttribute('switch','');l.append(c);l.setAttribute('aria-hidden','true');l.style.cssText='position:fixed;left:-99px;opacity:0;pointer-events:none';document.body.append(l);[0,160,320].forEach(t=>setTimeout(()=>l.click(),t));setTimeout(()=>l.remove(),700)}catch{}};
 const ms=x=>{const s=Math.max(0,Math.ceil(x/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')},tmLeft=()=>TM.end?TM.end-Date.now():TM.left;
 const tbox=k=>{const on=TM?.k===k;return `<div class="tbx"><span class="tm" id="tm" data-k="${k}">${on?ms(tmLeft()):TK[k][2]+':00'}</span>${on?`<button data-a="tmp">${TM.end?'Pause':'Reprendre'}</button><button data-a="tms">Arrêter</button>`:`<button class="p" data-a="go" data-v="${k}">Démarrer</button>`}</div>`};
 const chip=()=>TM||rest?`<button class="tmc c-${TM?TK[TM.k][0]:'corps'}" id="tmc" data-a="tmo" aria-expanded="${tmO}" aria-label="Chrono en cours" hidden>${ic(SY[TM?TK[TM.k][0]:'corps'])}<span id="tmt"></span></button>${tmO&&TM?`<div class="tmm"><b>${TK[TM.k][3]}</b><button data-a="tmp">${TM.end?'Pause':'Reprendre'}</button><button data-a="tms">Arrêter</button></div>`:''}`:'';
@@ -338,25 +339,28 @@ const wbase=()=>{const ws=weights(),c=cfg(),d=c.w0||'2027-01-01',g=gain(ws),mo=c
  /* poids de départ : celui saisi, sinon la pesée la plus proche du départ */
  const kg=c.w0k??ws.reduce((b,w)=>Math.abs(dn(w.d)-dn(d))<Math.abs(dn(b.d)-dn(d))?w:b).kg,fin=addM(d,mo),A=dn(d),Z=dn(fin);
  return {d,kg,g,mo,fin,L:L||{d,kg},after:ws.filter(w=>w.d>d),T:x=>kg+g*Math.max(0,Math.min(1,(x-A)/(Z-A)))}};
-/* Au plus une douzaine de points : au-delà, des moyennes, et toujours la dernière pesée */
-const wpts=(B)=>{const l=B.after,o=[{x:dn(B.d),kg:B.kg,t:'Départ, '+fr(B.d)}];if(l.length<=12)return {k:0,p:[...o,...l.map(w=>({x:dn(w.d),kg:w.kg,t:fr(w.d)}))]};
- const last=l.at(-1),X=dn(last.d),need=(X-dn(B.d))/11,[sz,k]=[[14,'de 2 semaines'],[30.44,'d’un mois'],[60.88,'de 2 mois'],[91.3,'de 3 mois']].find(z=>z[0]>=need)||[need,'de plusieurs mois'],m={};
+/* Au plus 26 points environ : au-delà, des moyennes de 2 semaines ou plus, et toujours la dernière pesée */
+const wpts=(B)=>{const l=B.after,o=[{x:dn(B.d),kg:B.kg,t:'Départ, '+fr(B.d)}];if(l.length<=26)return {k:0,p:[...o,...l.map(w=>({x:dn(w.d),kg:w.kg,t:fr(w.d)}))]};
+ const last=l.at(-1),X=dn(last.d),need=(X-dn(B.d))/27,[sz,k]=[[14,'de 2 semaines'],[30.44,'d’un mois'],[60.88,'de 2 mois'],[91.3,'de 3 mois']].find(z=>z[0]>=need)||[need,'de plusieurs mois'],m={};
  for(const w of l){const i=Math.floor((dn(w.d)-dn(B.d))/sz);(m[i]??=[]).push(w)}
  for(const i in m){const a=m[i],x=a.reduce((n,w)=>n+dn(w.d),0)/a.length;if(X-x>sz*.45)o.push({x,kg:a.reduce((n,w)=>n+w.kg,0)/a.length,t:'Moyenne vers le '+fr(day(new Date(x*864e5)))})}
  o.push({x:X,kg:last.kg,t:fr(last.d)});return {k,p:o}};
 let wview=null;
-const wplot=()=>{const e=$('wc');if(!e)return;const B=wbase();if(!B)return;const mini=e.dataset.mini,W=e.clientWidth,H=mini?118:210,{p}=wpts(B),A=dn(B.d),Z=dn(B.fin),now=Math.max(A,dn(B.L.d)),
+/* Courbe douce qui passe par tous les points sans dépasser (monotone) */
+const soft=P=>{const n=P.length;if(n<3)return P.map((c,i)=>(i?'L':'M')+c[0].toFixed(1)+' '+c[1].toFixed(1)).join('');const d=[],m=[];for(let i=0;i<n-1;i++)d.push((P[i+1][1]-P[i][1])/((P[i+1][0]-P[i][0])||1));m[0]=d[0];m[n-1]=d[n-2];for(let i=1;i<n-1;i++)m[i]=d[i-1]*d[i]<=0?0:2*d[i-1]*d[i]/(d[i-1]+d[i]);let o='M'+P[0].map(v=>v.toFixed(1)).join(' ');for(let i=0;i<n-1;i++){const h=(P[i+1][0]-P[i][0])/3;o+='C'+[P[i][0]+h,P[i][1]+m[i]*h,P[i+1][0]-h,P[i+1][1]-m[i+1]*h,...P[i+1]].map(v=>v.toFixed(1)).join(' ')}return o};
+const wplot=()=>{const e=$('wc');if(!e)return;const B=wbase();if(!B)return;const mini=e.dataset.mini,W=e.clientWidth,H=mini?144:210,{p}=wpts(B),A=dn(B.d),Z=dn(B.fin),now=Math.max(A,dn(B.L.d)),
   /* La fenêtre s’élargit toute seule : 3 mois au début, puis 6, 12, 18… jusqu’à l’objectif */
-  ms=[3,6,12,18,24,36].filter(m=>m<B.mo).find(m=>dn(addM(B.d,m))-A>=(now-A)*1.25),endD=zoom&&ms?addM(B.d,ms):B.fin,x1=Math.max(dn(endD),now),
+  ms=[3,6,12,18,24,36].filter(m=>m<B.mo).find(m=>dn(addM(B.d,m))-A>=(now-A)*1.25),/* accueil : tout le chemin jusqu’à l’objectif dès 6 mois de suivi */
+  wide=mini?now-A>=182:!zoom,endD=!wide&&ms?addM(B.d,ms):B.fin,x1=Math.max(dn(endD),now),
   yE=B.T(x1),all=[...p.map(q=>q.kg),yE,B.kg];let lo=Math.min(...all),hi=Math.max(...all);const pad=Math.max(.5,(hi-lo)*(mini?.14:.2));lo-=pad;hi+=pad;
   const l0=8,r0=mini?62:66,top=mini?10:16,bot=26,X=x=>l0+(x-A)/(x1-A)*(W-l0-r0),Y=v=>top+(hi-v)/(hi-lo)*(H-top-bot);
- const P=p.map(q=>[X(q.x),Y(q.kg)]),q=P.at(-1),line=P.map((c,i)=>(i?'L':'M')+c[0].toFixed(1)+' '+c[1].toFixed(1)).join(''),ex=X(x1),ey=Y(yE),bas=H-bot,near=Math.abs(q[0]-ex)<54&&Math.abs(q[1]-ey)<20;
+ const P=p.map(q=>[X(q.x),Y(q.kg)]),q=P.at(-1),line=soft(P),ex=X(x1),ey=Y(yE),bas=H-bot,near=Math.abs(q[0]-ex)<54&&Math.abs(q[1]-ey)<20;
  wview={p,P,W};
  e.innerHTML=`<path d="M${l0} ${bas}H${W-r0+8}" stroke="var(--line)"/>
  <path d="M${X(A)} ${Y(B.kg)}L${X(Math.min(Z,x1))} ${Y(B.T(Math.min(Z,x1)))}L${ex} ${ey}" fill="none" stroke="var(--mut)" stroke-width="2" stroke-dasharray="2 6" stroke-linecap="round"/>
  <circle cx="${ex}" cy="${ey}" r="4.5" fill="var(--card)" stroke="var(--mut)" stroke-width="2"/><text x="${ex+10}" y="${ey+(near&&q[1]<ey?14:near?-4:4.5)}" font-size="13" font-weight="600" fill="var(--mut)">${n1(yE).replace(',0','')} kg</text>
  ${P.length>1?`<path d="${line}L${q[0]} ${bas}L${P[0][0]} ${bas}Z" fill="var(--cs)" fill-opacity=".09"/><path d="${line}" fill="none" stroke="var(--cs)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`:''}
- ${mini?'':P.slice(0,-1).map(c=>`<circle cx="${c[0]}" cy="${c[1]}" r="3" fill="var(--cs)"/>`).join('')}
+ ${mini||P.length>14?'':P.slice(0,-1).map(c=>`<circle cx="${c[0]}" cy="${c[1]}" r="3" fill="var(--cs)"/>`).join('')}
  <circle cx="${q[0]}" cy="${q[1]}" r="6" fill="var(--cs)" stroke="var(--card)" stroke-width="2.5"/>
  ${mini?'':`<text x="${Math.max(l0,Math.min(q[0]-20,W-r0-50))}" y="${P.length===1||q[1]<34?q[1]+24:q[1]-13}" font-size="14" font-weight="650" fill="var(--ink)">${n1(p.at(-1).kg)} kg</text>`}
  ${!mini&&q[0]-P[0][0]>70&&P[0][1]<bas-22?`<text x="${l0}" y="${P[0][1]+20}" font-size="13" fill="var(--mut)">${n1(B.kg)} kg</text>`:''}
@@ -377,7 +381,7 @@ jour(){const t=T(),c=cnt(t),s=streak(),p=prog().days[wd()],nb=all('d-').filter(d
  ${AX.map(a=>`<div class="as c-${a[3]} ${t[a[0]]?'on':''}"><button class="go" data-a="open" data-v="${a[0]}"><span class="ace">A${ic(a[1])}</span><b>${a[0]==='corps'&&!p.ex.length?'Jour de repos':a[2]}</b></button><button class="ck" data-a="ax" data-v="${a[0]}" aria-pressed="${!!t[a[0]]}" aria-label="${a[2]} : fait"></button></div>`).join('')}</section>
  <section class="st"><button class="ln" data-a="dq"><span class="g"><b class="tt">Quiz du jour</b><small>${dq().n>=QN?'Terminé, touchez pour voir le détail':dq().n?`En cours, ${dq().n} sur ${QN}`:QN+' questions sur tout votre poker'}</small></span>${dq().n>=QN?`<b class="nt">${dq().ok}<small> / ${QN}</small></b>`:`<span class="go2">${dq().n?'Continuer':'Commencer'}</span>`}</button>${qweek()}</section>
  ${S.stock&&!bl.length?'':`<section><button class="ln al" data-a="to" data-v="corps:courses"><span class="g"><b class="tt">À acheter</b>${S.stock?lacks():'<small>Entrez d’abord ce que vous avez chez vous.</small>'}</span>${S.stock?`<b class="nb">${bl.length}</b>`:''}</button></section>`}
- <section class="c-corps st">${B?`<button class="ln" data-a="to" data-v="corps:poids"><span class="g"><small>Mon poids</small><b class="kg">${n1(B.L.kg)} kg</b></span><span class="rt"><b class="up">${up>0?'+':''}${n1(up)} kg</b><small>sur ${n1(B.g).replace(',0','')} visés</small></span></button><svg class="ch" id="wc" data-mini="1" style="height:118px" role="img" aria-label="Poids depuis le départ et trajectoire visée"></svg><small>${wsay(B)}</small>`:'<h2>Mon poids</h2>'}
+ <section class="c-corps st">${B?`<button class="ln" data-a="to" data-v="corps:poids"><span class="g"><small>Mon poids</small><b class="kg">${n1(B.L.kg)} kg</b></span><span class="rt"><b class="up">${up>0?'+':''}${n1(up)} kg</b><small>sur ${n1(B.g).replace(',0','')} visés</small></span></button><svg class="ch" id="wc" data-mini="1" style="height:144px" role="img" aria-label="Poids depuis le départ et trajectoire visée"></svg><small>${wsay(B)} Objectif : ${n1(B.kg+B.g).replace(',0','')} kg en ${mois(B.fin)}.</small>`:'<h2>Mon poids</h2>'}
  ${due?`<form class="wj" data-f="kgj"><label class="g">${B?'Pesée de la semaine, à jeun':'Poids de départ, à jeun'}<input id="kj" inputmode="decimal" required placeholder="Poids en kg"></label><button class="p">Noter</button></form>`:''}</section>
  <section><h2>Semaine</h2><div class="wk">${[6,5,4,3,2,1,0].map(i=>{const d=ago(i),e=S['d-'+day(d)];return `<div class="${i?'':'now'}"><small>${d.toLocaleDateString('fr-FR',{weekday:'narrow'})}</small>${AX.map(a=>`<span class="c-${a[3]} ${e?.[a[0]]?'':'no'}">${ic(a[1])}</span>`).join('')}</div>`}).join('')}</div></section>
  <div>${fo('sav',`<span class="g">Sauvegarde</span><small>${bkTxt()}</small>`)}<p>Ce que vous ajoutez reste dans ce téléphone. Une fois par semaine, créez un fichier et gardez-le dans Fichiers ou iCloud Drive.</p><button class="p" data-a="bk1">Sauvegarder mes données</button><label class="file alt">Remettre une sauvegarde<input type="file" id="bkf" accept=".json,application/json"></label><p class="mut">Le contenu du fichier s’ajoute à vos données. Pour un même jour, c’est le fichier qui est gardé.</p>${FE}</div><small id="syn">${syn}</small></div>`},
@@ -558,7 +562,7 @@ addEventListener('focusout',()=>setTimeout(()=>{flush();if(!typing())window.scro
 const go=()=>{const h=location.hash.slice(1);if(V[h]&&h!==tab){tab=h;if(qm==='jour'){qm='all';q=null}document.activeElement?.blur();paint();$('app').scrollTo(0,0)}};addEventListener('hashchange',go);
 $('app').addEventListener('toggle',e=>{if(e.target.id?.startsWith('fo-'))op[e.target.id.slice(3)]=e.target.open},true);
 document.querySelector('nav').addEventListener('click',e=>{const a=e.target.closest('a');if(a){e.preventDefault();try{history.replaceState(null,'',a.hash)}catch{}tab=a.hash.slice(1);if(qm==='jour'){qm='all';q=null}document.activeElement?.blur();top0()}});
-let tt;const toast=(m,u)=>{const t=$('toast');t.hidden=false;t.innerHTML=`<span>${m}</span>`;if(u){const b=document.createElement('button');b.textContent='Annuler';b.onclick=()=>{u();t.hidden=true};t.append(b)}clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,u?6000:2200)};
+let tt;const toast=(m,u,d)=>{const t=$('toast');t.hidden=false;t.innerHTML=`<span>${m}</span>`;if(u){const b=document.createElement('button');b.textContent='Annuler';b.onclick=()=>{u();t.hidden=true};t.append(b)}clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,d||(u?6000:2200))};
 const clr=ids=>ids.forEach(i=>{delete forms[i];const e=$(i);if(e)delete e.dataset.t});
 const SF=['sd','sf','si','so','sm','sh','sn'],RF=['rb','rp','rn','ru','rz'],AF=['as','at','ao','ap'];
 const ep=f=>{const P=structuredClone(prog());f(P.days[pd]);put('prog',P)};
@@ -578,7 +582,7 @@ const A={bk1:()=>backup(),dq:()=>{tab='poker';sub.poker='quiz';rd=null;qm='jour'
  pos:v=>{pos=v;paint()},pd:v=>{pd=+v;pe=false;paint()},pe:()=>{pe=!pe;op.tips=false;top0()},xa:()=>ep(d=>d.ex.push(E('x'+Date.now(),'Nouvel exercice','3 × 10'))),xd:v=>ep(d=>d.ex=d.ex.filter(x=>x.id!==v)),
  ed:v=>{op.sess=true;clr(SF);edit=v;paint();$('sd').scrollIntoView({block:'center'})},noedit:()=>{op.sess=false;clr(SF);edit=null;paint()},ea:v=>{op.arg=true;clr(AF);arg=v;paint();$('app').scrollTo(0,0)},noarg:()=>{clr(AF);arg=null;paint()},
  del:v=>{const o=S[v];if(edit===v)edit=null;if(arg===v)arg=null;if(le===v)le='';put(v,null);toast('Supprimé.',()=>put(v,o))},own:v=>put('c-'+v,S['c-'+v]?null:{k:true}),bk:v=>{book=book===v?null:v;paint()},
- sa:v=>{sq.r=v;paint()},sn:()=>{sq=askS();paint()},go:v=>{const o=TM;audio();rest=0;tmSet({k:v,end:Date.now()+TK[v][2]*6e4});paint();if(o&&o.k!==v)toast(`Le chrono « ${TK[o.k][3]} » est remplacé.`,()=>{tmSet(o);paint()})},tmp:()=>{audio();tmSet(TM.end?{k:TM.k,left:Math.max(1000,TM.end-Date.now())}:{k:TM.k,end:Date.now()+TM.left});paint()},tms:()=>{rest=0;tmSet(null);paint()},tmo:()=>{if(!TM)return A.to('corps:seance');tmO=!tmO;paint()},rest:()=>{audio();rest=Date.now()+6e4;paint()}};
+ sa:v=>{sq.r=v;paint()},sn:()=>{sq=askS();paint()},go:v=>{const o=TM;rest=0;tmSet({k:v,end:Date.now()+TK[v][2]*6e4});paint();if(o&&o.k!==v)toast(`Le chrono « ${TK[o.k][3]} » est remplacé.`,()=>{tmSet(o);paint()})},tmp:()=>{tmSet(TM.end?{k:TM.k,left:Math.max(1000,TM.end-Date.now())}:{k:TM.k,end:Date.now()+TM.left});paint()},tms:()=>{rest=0;tmSet(null);paint()},tmo:()=>{if(!TM)return A.to('corps:seance');tmO=!tmO;paint()},rest:()=>{rest=Date.now()+6e4;paint()}};
 $('app').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)A[b.dataset.a](b.dataset.v,b)});
 $('app').addEventListener('input',e=>{if(e.target.closest('form')&&e.target.type!=='file')e.target.dataset.t=1});
 $('app').addEventListener('change',e=>{const t=e.target,d=t.dataset,v=t.type==='file'?'':t.value.trim();
@@ -612,8 +616,8 @@ $('app').addEventListener('submit',e=>{e.preventDefault();const f=e.target.datas
   const old=refE?LK[refE]:{},o={...old,k0:'ref',ts:old.ts||Date.now(),piece:refP,brand:g('rb'),name:g('rn'),price:num(g('rp')),size:g('rz'),url:u,...(refI?{src:refI}:{})};lset(refE||'rf-'+Date.now(),o).then(ok=>{if(ok){clr(RF);refP=refE=refI='';draw();toast('Référence enregistrée.')}})}
  if(f==='goal'){const t=g('gt');clr(['gt']);put('g-'+Date.now(),{t})}
  if(f==='arg'){const r=Object.fromEntries(AF.map(i=>[i,g(i)])),id=arg||'a-'+Date.now();clr(AF);arg=null;op.arg=false;put(id,{...S[id],...r});ao=null;toast('Argument enregistré.')}});
-const clock=()=>{const now=Date.now();if(rest&&now>rest){rest=0;beep(1);toast('Repos terminé, série suivante.');draw()}
- if(TM?.end&&now>TM.end){const {k,end:e}=TM,d='d-'+day(new Date(e));tmSet(null);beep(3);toast(TK[k][4]);
+const clock=()=>{const now=Date.now();if(rest&&now>rest){rest=0;buzz();toast('Repos terminé, série suivante.');draw()}
+ if(TM?.end&&now>TM.end){const {k,end:e}=TM,d='d-'+day(new Date(e));tmSet(null);buzz();toast(TK[k][4],null,15000);
   if(k==='lecture'&&!S[d]?.esprit)put(d,{...S[d],esprit:true});if(k==='poker'&&!S[d]?.poker)put(d,{...S[d],poker:true});draw()}
  const e=$('tm'),c=$('tmc'),mine=!!e&&(TM?e.dataset.k===TM.k:e.dataset.k==='sport');
  if(e&&mine)e.textContent=rest&&e.dataset.k==='sport'?'Repos '+ms(rest-now):TM?ms(tmLeft()):TK[e.dataset.k][2]+':00';
