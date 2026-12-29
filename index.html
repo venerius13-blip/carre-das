@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self';img-src 'self' data: blob:;style-src 'self' 'unsafe-inline';script-src 'self' 'unsafe-inline';object-src 'none';base-uri 'none';form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';img-src 'self' data: blob:;style-src 'self' 'unsafe-inline';script-src 'self' 'unsafe-inline';connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com;object-src 'none';base-uri 'none';form-action 'none'">
 <title>Carré d’as</title><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Carré d’as">
@@ -101,12 +101,54 @@ window.claude=(()=>{let D;const open=()=>D??=new Promise((ok,no)=>{const q=index
  const tx=async(m,f)=>{const d=await open();return new Promise((ok,no)=>{const t=d.transaction('docs',m),q=f(t.objectStore('docs'));t.oncomplete=()=>ok(q?.result);t.onerror=t.onabort=()=>no(t.error)})};
  const nm=p=>/looks$/.test(p)?'looks':/photos$/.test(p)?'photos':'data';
  const rows=async n=>{const R=IDBKeyRange.bound(n+'/',n+'/\uffff');let k,v;await tx('readonly',o=>{k=o.getAllKeys(R);v=o.getAll(R)});return k.result.map((x,i)=>[x.slice(n.length+1),v.result[i]])};
- const put=(n,o)=>tx('readwrite',st=>{for(const i in o)st.put(o[i],n+'/'+i)});
+ const put=async(n,o)=>{await tx('readwrite',s=>{for(const i in o){s.put(o[i],n+'/'+i);if(st)s.put({t:Math.random()},'out/'+n+'/'+i)}});kick()};
+ /* Sauvegarde en ligne (Firebase) : le téléphone reste la référence, chaque changement attend dans « out/ » jusqu’à son envoi */
+const FB={"apiKey": "AIzaSyDG1UenUX5FVGygI05KsbrWzoaXOMeRub8", "projectId": "carre-das-ae4cd"},NS=['data','looks','photos'];let st=null,tok=null,busy=false,again=false,tm=0,lastPull=0,lk=null;const subsC=[],colF={};
+const get=k=>tx('readonly',o=>o.get(k)),setSt=()=>tx('readwrite',o=>{st?o.put(st,'sync/state'):o.delete('sync/state')});
+let cs='wait';const say=s=>{cs=s;subsC.forEach(f=>f())};
+const post=async(u,b,h={})=>{let r;try{r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',...h},body:JSON.stringify(b),signal:AbortSignal.timeout(6e4)})}catch{throw {net:1}}
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw {code:r.status,msg:(Array.isArray(j)?j[0]:j)?.error?.message||''};return j};
+const ID='https://identitytoolkit.googleapis.com/v1/accounts:';
+const token=async()=>{if(tok&&tok.e>Date.now()+6e4)return tok.t;
+ try{const j=await post('https://securetoken.googleapis.com/v1/token?key='+FB.apiKey,{grant_type:'refresh_token',refresh_token:st.rt});tok={t:j.id_token,e:Date.now()+j.expires_in*1e3};if(j.refresh_token!==st.rt){st.rt=j.refresh_token;await setSt()}return tok.t}
+ catch(e){if(e.code===400&&/TOKEN|USER/.test(e.msg)){st.bad=true;await setSt()}throw e}};
+const DB=()=>`projects/${FB.projectId}/databases/(default)/documents`,me=()=>`${DB()}/u/${st.uid}`;
+const api=async(p,b)=>post('https://firestore.googleapis.com/v1/'+p,b,{Authorization:'Bearer '+await token()});
+/* Envoi : par lots de 2,5 Mo au plus. Une ligne modifiée pendant l’envoi reste en attente */
+const flush=async()=>{for(;;){const l=await rows('out');if(!l.length)return;const w=[],sent=[];let z=0;
+  for(const [k,o] of l){const v=await get(k),j=v===undefined?null:JSON.stringify(v);if(w.length&&(z+(j?.length||0)>25e5||w.length>=200))break;z+=j?.length||0;
+   if(j&&j.length>1e6){sent.push([k,o]);continue}
+   w.push({update:{name:me()+'/'+k,fields:j===null?{x:{booleanValue:true}}:{j:{stringValue:j}}},updateTransforms:[{fieldPath:'s',setToServerValue:'REQUEST_TIME'}]});sent.push([k,o])}
+  if(w.length)await api(DB()+':commit',{writes:w});
+  await tx('readwrite',s=>{for(const [k,o] of sent){const q=s.get('out/'+k);q.onsuccess=()=>{if(q.result?.t===o.t)s.delete('out/'+k)}}})}};
+/* Réception : seulement ce qui a changé depuis la dernière fois. Ce qui attend d’être envoyé n’est jamais écrasé */
+const pull=async()=>{const first=st.first,seen=new Set(),hit=new Set();
+ for(const n of NS){let c=first?null:st.cur?.[n],lim=n==='data'?300:15;
+  for(;;){const q={from:[{collectionId:n}],orderBy:[{field:{fieldPath:'s'}},{field:{fieldPath:'__name__'}}],limit:lim};if(c)q.startAt={values:[{timestampValue:c[0]},{referenceValue:c[1]}],before:false};
+   const l=(await api(me()+':runQuery',{structuredQuery:q})).filter(x=>x.document).map(x=>x.document);if(!l.length)break;
+   await tx('readwrite',s=>{for(const d of l){const id=d.name.split('/').pop(),k=n+'/'+id;seen.add(k);let r=null;try{r=d.fields.x?null:JSON.parse(d.fields.j.stringValue)}catch{continue}
+     if(first){if(!r){s.delete(k);s.delete('out/'+k);continue}
+      if(n==='data'){const g=s.get(k);g.onsuccess=()=>{const m={...g.result,...r};s.put(m,k);if(JSON.stringify(m)!==JSON.stringify(r))s.put({t:Math.random()},'out/'+k);else s.delete('out/'+k)}}else{s.put(r,k);s.delete('out/'+k)}}
+     else{const g=s.get('out/'+k);g.onsuccess=()=>{if(!g.result)r?s.put(r,k):s.delete(k)}}hit.add(n)}});
+   const z=l.at(-1);c=[z.fields.s.timestampValue,z.name];st.cur={...st.cur,[n]:c};if(l.length<lim)break}
+  if(first)for(const [id] of await rows(n))if(!seen.has(n+'/'+id))await tx('readwrite',s=>s.put({t:Math.random()},'out/'+n+'/'+id))}
+ delete st.first;await setSt();lastPull=Date.now();for(const n of hit)await colF[n]?.()};
+const sync=async()=>{if(!FB||!st||st.bad||busy){again=busy;return}busy=true;clearTimeout(tm);
+ try{do{again=false;if(st?.first)await pull();if(st)await flush();if(st&&Date.now()-lastPull>6e4)await pull();if(st)await flush()}while(again&&st);if(st){st.at=Date.now();await setSt();say('ok')}}
+ catch(e){if(e.code===401)tok=null;if(st){say(st.bad?'bad':e.net?'net':'err');tm=setTimeout(sync,e.net?6e4:3e5)}}busy=false};
+const kick=(d=1500)=>{if(!st)return;clearTimeout(tm);tm=setTimeout(sync,d)};
+const cloud={on:!!FB,state:()=>!st?'none':st.bad?'bad':cs,at:()=>st?.at,mail:()=>st?.mail,sub:f=>subsC.push(f),
+ login:async(mail,pw)=>{const j=await post(ID+'signInWithPassword?key='+FB.apiKey,{email:mail,password:pw,returnSecureToken:true});tok={t:j.idToken,e:Date.now()+j.expiresIn*1e3};
+  const same=st&&st.uid===j.localId;st=same?{...st,rt:j.refreshToken,mail:j.email,bad:undefined}:{uid:j.localId,mail:j.email,rt:j.refreshToken,first:true};await setSt();say('wait');await sync()},
+ logout:async()=>{st=tok=null;lastPull=0;clearTimeout(tm);await tx('readwrite',o=>{o.delete('sync/state');o.delete(IDBKeyRange.bound('out/','out/\uffff'))});say('wait')},
+ reset:mail=>post(ID+'sendOobCode?key='+FB.apiKey,{requestType:'PASSWORD_RESET',email:mail})};
+if(FB){addEventListener('online',()=>kick(500));document.addEventListener('visibilitychange',()=>document.visibilityState==='visible'?kick(300):st&&sync())}
+
  /* Si l’une des deux copies a été effacée, l’autre la répare */
  const heal=async()=>{let L={};try{L=JSON.parse(localStorage.getItem('ca-s'))||{}}catch{}const has=new Set((await rows('data')).map(x=>x[0])),o={};for(const i in L)if(!has.has(i))o[i]=L[i];await put('data',o)};
- const col=p=>{const n=nm(p),subs=[];const fire=async f=>{const l=(await rows(n)).map(([id,v])=>({id,data:()=>v}));(f?[f]:subs).forEach(g=>g({docs:l,metadata:{fromCache:false}}))};
-  return {onSnapshot:(f,e)=>{subs.push(f);fire(f).catch(e)},doc:i=>({set:async v=>{await put(n,{[i]:v});if(n!=='data')await fire()},delete:async()=>{await tx('readwrite',o=>{o.delete(n+'/'+i)});if(n!=='data')await fire()}})}};
- return {put,rows,use:async n=>{if(n==='user')return {id:async()=>'moi'};if(n==='db'){await open();await heal();navigator.storage?.persist?.().catch(()=>{});return {collection:col}}}}})();
+ const col=p=>{const n=nm(p),subs=[];const fire=async f=>{const l=(await rows(n)).map(([id,v])=>({id,data:()=>v}));(f?[f]:subs).forEach(g=>g({docs:l,metadata:{fromCache:false}}))};colF[n]=()=>fire();
+  return {onSnapshot:(f,e)=>{subs.push(f);fire(f).catch(e)},doc:i=>({set:async v=>{await put(n,{[i]:v});if(n!=='data')await fire()},delete:async()=>{await tx('readwrite',o=>{o.delete(n+'/'+i);if(st)o.put({t:Math.random()},'out/'+n+'/'+i)});kick();if(n!=='data')await fire()}})}};
+ return {put,rows,cloud,use:async n=>{if(n==='user')return {id:async()=>'moi'};if(n==='db'){await open();if(FB)st=await get('sync/state')||null;await heal();if(st)setTimeout(sync,800);navigator.storage?.persist?.().catch(()=>{});return {collection:col}}}}})();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 <script>{
@@ -390,7 +432,7 @@ jour(){const t=T(),c=cnt(t),s=streak(),p=prog().days[wd()],nb=all('d-').filter(d
  <section class="c-corps st">${B?`<button class="ln" data-a="to" data-v="corps:poids"><span class="g"><small>Mon poids</small><b class="kg">${n1(B.L.kg)} kg</b></span><span class="rt"><b class="up">${up>0?'+':''}${n1(up)} kg</b><small>sur ${n1(B.g).replace(',0','')} visés</small></span></button><svg class="ch" id="wc" data-mini="1" style="height:144px" role="img" aria-label="Poids depuis le départ et trajectoire visée"></svg><small>${wsay(B)} Objectif : ${n1(B.kg+B.g).replace(',0','')} kg en ${mois(B.fin)}.</small>`:'<h2>Mon poids</h2>'}
  ${due?`<form class="wj" data-f="kgj"><label class="g">${B?'Pesée de la semaine, à jeun':'Poids de départ, à jeun'}<input id="kj" inputmode="decimal" required placeholder="Poids en kg"></label><button class="p">Noter</button></form>`:''}</section>
  <section><h2>Semaine</h2><div class="wk">${[6,5,4,3,2,1,0].map(i=>{const d=ago(i),e=S['d-'+day(d)];return `<div class="${i?'':'now'}"><small>${d.toLocaleDateString('fr-FR',{weekday:'narrow'})}</small>${AX.map(a=>`<span class="c-${a[3]} ${e?.[a[0]]?'':'no'}">${ic(a[1])}</span>`).join('')}</div>`}).join('')}</div></section>
- <div>${fo('sav',`<span class="g">Sauvegarde</span><small>${bkTxt()}</small>`)}<p>Ce que vous ajoutez reste dans ce téléphone. Une fois par semaine, créez un fichier et gardez-le dans Fichiers ou iCloud Drive.</p><button class="p" data-a="bk1">Sauvegarder mes données</button><label class="file alt">Remettre une sauvegarde<input type="file" id="bkf" accept=".json,application/json"></label><p class="mut">Le contenu du fichier s’ajoute à vos données. Pour un même jour, c’est le fichier qui est gardé.</p>${FE}</div><small id="syn">${syn}</small></div>`},
+ <div>${clBox()}${fo('sav',`<span class="g">${cl.on?'Copie dans un fichier':'Sauvegarde'}</span><small>${bkTxt()}</small>`)}<p>${cl.on?'Une copie de secours, à garder dans Fichiers ou iCloud Drive.':'Ce que vous ajoutez reste dans ce téléphone. Une fois par semaine, créez un fichier et gardez-le dans Fichiers ou iCloud Drive.'}</p><button class="p" data-a="bk1">Sauvegarder mes données</button><label class="file alt">Remettre une sauvegarde<input type="file" id="bkf" accept=".json,application/json"></label><p class="mut">Le contenu du fichier s’ajoute à vos données. Pour un même jour, c’est le fichier qui est gardé.</p>${FE}</div><small id="syn">${syn}</small></div>`},
 poker(){const ss=all('p-').sort((a,b)=>(a.date+a.id).localeCompare(b.date+b.id)),c=cfg(),tot=ss.reduce((n,s)=>n+s.out-s.in,0),h=ss.reduce((n,s)=>n+(s.min||0),0)/60,bank=(c.bank||0)+tot,m=ss.filter(s=>s.date.startsWith(day().slice(0,7))).reduce((n,s)=>n+s.out-s.in,0);
  let b='';const k=sub.poker;
  if(k==='suivi'){const e=edit&&S[edit]||{};let run=c.bank||0;
@@ -577,7 +619,7 @@ const rec=()=>{const t=T(),n=(t.q||0)+1;pt({q:n,qk:(t.qk||0)+(good(q)?1:0),...(n
 const ent=()=>{const e=$('app');e.classList.remove('enter');void e.offsetWidth;e.classList.add('enter');clearTimeout(ent.t);ent.t=setTimeout(()=>e.classList.remove('enter'),420)};
 const top0=()=>{paint();ent();$('app').scrollTo(0,0)};
 let lastL='',lastA='',ao=null;
-const A={bk1:()=>backup(),dq:()=>{tab='poker';sub.poker='quiz';rd=null;qm='jour';qa='';q=null;if(!dq().n)seen=[];top0()},dqx:()=>{qm='all';q=null;tab='jour';top0()},to:v=>{const [a,k]=v.split(':');tab=a;sub[a]=k;top0()},eatall:v=>{const m=T().m||{};eat([0,1,2,3].filter(i=>!m['r'+i]),+v)},buyall:()=>buy(tobuy().map(([i])=>[i,num($('by-'+i)?.value)||pack(i)])),oth:()=>{ao=null;paint()},rev:()=>{ao.s=true;paint()},item:v=>{clr(RF);refP=refE=refI='';item=v;top0()},have:v=>lset(v,{...LK[v],h:!LK[v].h}),dj:v=>{dj=+v;paint()},open:v=>{if(v==='diete'){tab='corps';sub.corps='diete';dj=null;return top0()}tab=v;if(v==='poker'){sub.poker='revision';const l=lessons().map(x=>x.id).filter(x=>x!=='k-avant'&&x!==lastL);lastL=rnd(l);rd={ids:[lastL],i:0,jour:true}}if(v==='corps'){sub.corps='seance';pd=wd()}top0()},qs:v=>{const [m,k='']=v.split(':');qm=m;qa=m==='rg'?'0|0':k;q=null;paint()},tba:v=>{q.a=+v;paint()},tbz:v=>{q.z=+v;const w=TB[q.c][q.p];q.r=w[0]===q.a&&w[1]===q.z?1:0;rec()},lesson:v=>{sub.poker='revision';rd={ids:[v],i:0};top0()},rgd:v=>rpick({bb:+v}),rgp:v=>rpick({me:v}),rgs:v=>{pkO=false;rpick({sit:v})},pk:()=>{pkO=!pkO;paint()},zi:(v,b)=>b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true'),rqd:v=>{qa=v+'|'+qa.split('|')[1];q=null;paint()},rqp:v=>{qa=qa.split('|')[0]+'|'+v;q=null;paint()},
+const A={bk1:()=>backup(),clout:()=>cl.logout(),clr0:()=>{const m=$('clm').value.trim();if(!m)return toast('Entrez d’abord votre e-mail.');cl.reset(m).then(()=>toast('E-mail envoyé. Regardez aussi dans les indésirables.',null,5000)).catch(clErr)},dq:()=>{tab='poker';sub.poker='quiz';rd=null;qm='jour';qa='';q=null;if(!dq().n)seen=[];top0()},dqx:()=>{qm='all';q=null;tab='jour';top0()},to:v=>{const [a,k]=v.split(':');tab=a;sub[a]=k;top0()},eatall:v=>{const m=T().m||{};eat([0,1,2,3].filter(i=>!m['r'+i]),+v)},buyall:()=>buy(tobuy().map(([i])=>[i,num($('by-'+i)?.value)||pack(i)])),oth:()=>{ao=null;paint()},rev:()=>{ao.s=true;paint()},item:v=>{clr(RF);refP=refE=refI='';item=v;top0()},have:v=>lset(v,{...LK[v],h:!LK[v].h}),dj:v=>{dj=+v;paint()},open:v=>{if(v==='diete'){tab='corps';sub.corps='diete';dj=null;return top0()}tab=v;if(v==='poker'){sub.poker='revision';const l=lessons().map(x=>x.id).filter(x=>x!=='k-avant'&&x!==lastL);lastL=rnd(l);rd={ids:[lastL],i:0,jour:true}}if(v==='corps'){sub.corps='seance';pd=wd()}top0()},qs:v=>{const [m,k='']=v.split(':');qm=m;qa=m==='rg'?'0|0':k;q=null;paint()},tba:v=>{q.a=+v;paint()},tbz:v=>{q.z=+v;const w=TB[q.c][q.p];q.r=w[0]===q.a&&w[1]===q.z?1:0;rec()},lesson:v=>{sub.poker='revision';rd={ids:[v],i:0};top0()},rgd:v=>rpick({bb:+v}),rgp:v=>rpick({me:v}),rgs:v=>{pkO=false;rpick({sit:v})},pk:()=>{pkO=!pkO;paint()},zi:(v,b)=>b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true'),rqd:v=>{qa=v+'|'+qa.split('|')[1];q=null;paint()},rqp:v=>{qa=qa.split('|')[0]+'|'+v;q=null;paint()},
  rs:()=>{rd={ids:queue().map(x=>x.id),i:0};paint();$('app').scrollTo(0,0)},r1:v=>{rd={ids:[v],i:0};paint();$('app').scrollTo(0,0)},rq:()=>{rd=null;if(qm==='jour')sub.poker='quiz';paint()},rb:()=>{rd.i--;paint();$('app').scrollTo(0,0)},rn:()=>{put('r-'+rd.ids[rd.i],{d:day()});if(++rd.i>=rd.ids.length){const whole=rd.jour||rd.ids.length>1;rd=null;if(whole)pt({poker:true});toast(whole?'As de pique gagné.':'Cours relu.');if(qm==='jour')sub.poker='quiz'}paint();$('app').scrollTo(0,0)},
  le:v=>{op.note=true;clr(['lt','lx']);le=v;paint();$('lt').scrollIntoView({block:'center'})},lc:()=>{op.note=false;clr(['lt','lx']);le='';paint()},
  look:v=>{clr(RF);look=v;refP=refE=refI='';tab='style';sub.style='looks';paint();$('app').scrollTo(0,0)},br:v=>{br=v;paint()},ra:v=>{op[v]=true;clr(RF);refP=v;refE=refI='';paint();$('rb').focus()},re:v=>{clr(RF);refE=v;refP=LK[v].piece;refI='';paint()},rx:()=>{clr(RF);refP=refE=refI='';paint()},
@@ -608,6 +650,7 @@ $('app').addEventListener('change',e=>{const t=e.target,d=t.dataset,v=t.type==='
  else if(d.dn!=null)ep(x=>x.n=v);else if(d.xn)ep(x=>x.ex.find(y=>y.id===d.xn).n=v);else if(d.xs)ep(x=>x.ex.find(y=>y.id===d.xs).s=v);
  else if(d.g)patch(d.g,{k:t.checked});else if(d.b)patch('l-'+d.b,{s:v});else if(d.bn)patch('l-'+d.bn,{n:t.value})});
 $('app').addEventListener('submit',e=>{e.preventDefault();const f=e.target.dataset.f,g=i=>$(i).value.trim();document.activeElement?.blur();
+ if(f==='cloud'){const m=g('clm'),w=$('clp').value,b=e.target.querySelector('button');b.disabled=true;b.textContent='Connexion…';cl.login(m,w).then(()=>{clr(['clm','clp']);delete op.cld;toast(cl.state()==='ok'?'Sauvegarde en ligne activée.':'Connecté.')}).catch(x=>{b.disabled=false;b.textContent='Se connecter';clErr(x)})}
  if(f==='sess'){const i=num(g('si')),o=num(g('so'));if(i==null||o==null||i<0||o<0)return toast('Entrez deux montants valides.');const r={date:g('sd'),fmt:g('sf'),in:i,out:o,min:Math.max(0,num(g('sm'))||0),mood:g('sh'),note:g('sn')},id=edit||'p-'+Date.now();clr(SF);edit=null;op.sess=false;put(id,r);toast('Session enregistrée.')}
  if(f==='buy'){const i=e.target.dataset.i,x=num(g('by-'+i));if(!(x>0))return toast('Entrez une quantité.');clr(['by-'+i]);buy([[i,x]])}
  if(f==='kgj'){const k=num(g('kj'));if(!k||k<20||k>400)return toast('Entrez un poids en kilos.');clr(['kj']);put('w-'+day(),{...S['w-'+day()],kg:k});toast('Pesée notée.')}
@@ -638,6 +681,11 @@ const backup=async()=>{const nm='carre-das-'+day()+'.json',f=new File([JSON.stri
  const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=nm;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);ok()};
 const restore=async f=>{try{const o=JSON.parse(await f.text()),isO=x=>x&&typeof x==='object'&&!Array.isArray(x);if(o?.app!=='carre-das'||![o.data,o.looks,o.photos].every(isO)||![o.data,o.looks,o.photos].every(g=>Object.values(g).every(isO)))return toast('Ce fichier n’est pas une sauvegarde de l’application.');
   for(const n of ['data','looks','photos'])await window.claude.put(n,o[n]);S={...S,...o.data};for(const i in o.data)delete dirty[i];keep();location.reload()}catch{toast('Ce fichier n’a pas pu être lu.')}};
+const cl=window.claude.cloud,clT=()=>{const a=cl.at();return a?(new Date(a).toDateString()===new Date().toDateString()?'aujourd’hui':'le '+new Date(a).toLocaleDateString('fr-FR',{day:'numeric',month:'long'}))+' à '+new Date(a).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):''};
+const clS=()=>({none:'à activer',bad:'à reconnecter',wait:'connexion…',ok:'active',net:'en attente de réseau',err:'en attente'})[cl.state()];
+const clBox=()=>{if(!cl.on)return '';const s=cl.state();return fo('cld',`<span class="g">Sauvegarde en ligne</span><small>${clS()}</small>`,s==='none'||s==='bad')+(s==='none'||s==='bad'?`<p>${s==='bad'?'La connexion a expiré. Reconnectez-vous pour reprendre la sauvegarde.':'Connectez-vous une seule fois. Ensuite, tout est sauvegardé tout seul. Sur un nouveau téléphone, reconnectez-vous pour tout retrouver.'}</p><form class="st" data-f="cloud"><label>E-mail<input id="clm" type="email" autocomplete="username" autocapitalize="none" required value="${esc(cl.mail()||'')}"></label><label>Mot de passe<input id="clp" type="password" autocomplete="current-password" required></label><button class="p">Se connecter</button></form><button data-a="clr0">Mot de passe oublié</button>`:`<p>${{ok:'Vos données et vos photos sont sauvegardées.',wait:'Connexion en cours…',net:'Pas de réseau. L’envoi reprendra tout seul.',err:'L’envoi n’a pas marché. L’application va réessayer toute seule.'}[s]}${clT()?' Dernière sauvegarde : '+clT()+'.':''}</p><p class="mut">Compte : ${esc(cl.mail()||'')}</p><button data-a="clout">Se déconnecter</button>`)+FE};
+const clErr=e=>toast(e?.net?'Pas de réseau, réessayez.':/INVALID|NOT_FOUND|MISSING/.test(e?.msg)?'E-mail ou mot de passe incorrect.':/TOO_MANY/.test(e?.msg)?'Trop d’essais. Attendez quelques minutes.':'Connexion impossible, réessayez.',null,4000);
+cl.sub(()=>{if(tab==='jour')draw()});
 let td=day();setInterval(()=>{if(day()!==td){td=day();pd=wd();dj=null;draw()}},30000);
 const ro=new ResizeObserver(()=>{plot();wplot()});ro.observe($('app'));
 const start=d=>{if(d?.tab){({tab,sub,forms,edit,arg}=d);if(!V[tab])tab='jour';if(!['garde','looks','tailles','regles'].includes(sub.style))sub.style='looks';if(sub.poker==='methode')sub.poker='revision';look=d.look||'';refP=d.refP||'';refE=d.refE||'';rd=d.rd||null;le=d.le||'';zoom=d.zoom??3;view=d.view||'Face'}else if(V[location.hash.slice(1)])tab=location.hash.slice(1);paint()};
